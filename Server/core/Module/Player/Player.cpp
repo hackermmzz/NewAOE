@@ -1,6 +1,9 @@
 #include "Player.h"
 #include "Server/core/Public/config/ObjectBaseValue.h"
 
+#include <cstdint>
+#include <limits>
+
 //判断是否是生产单位的建筑
 bool __BuildingActionIsCreatHuman(I32 BuildingAction){
     switch(BuildingAction){
@@ -34,6 +37,28 @@ bool __BuildingActionIsCreatHuman(I32 BuildingAction){
     }
 }
 
+namespace{
+// [FIX 功能] tick 清理用：把已被 destroy 掉的对象从容器里摘干净
+template<class T>
+void purgeDestroyed(vector<SafePtr<T>>& container){
+    for(auto it = container.begin(); it != container.end(); ){
+        if(it->IsNull()){
+            it = container.erase(it);
+        }else{
+            ++it;
+        }
+    }
+}
+
+// [FIX 功能] 判断对象是否已在本玩家的容器里，防止重复 receive 造成重复入表
+template<class T>
+bool containsObject(const vector<SafePtr<T>>& container, const SafePtr<T>& object){
+    for(const SafePtr<T>& item : container){
+        if(item.get() == object.get()){ return true; }
+    }
+    return false;
+}
+} // namespace
 
 Player::Player(I32 civilization, I32 teamID){
     this->civilization = civilization;
@@ -163,27 +188,36 @@ I32 Player::getResource(I32 resourceSort){
 
 array<I32,4> Player::getResource(){return ResourceGroup;}
 
+// [FIX 功能] 用 64 位算“资源 + 增量”，避免 32 位有符号溢出：
+// 原来 INT32_MAX 附近的增量会回绕成负数，绕过“不够就拒绝”的保护。
 bool Player::changeResource(I32 resourceSort, I32 changeAmount){
     //资源种类来自 ResourceSort（木材/食物/石头/黄金），越界一律拒绝，
     //避免把 ProductSort 之类的枚举误传进来直接越界写。
     if(resourceSort < 0 || resourceSort >= static_cast<I32>(ResourceGroup.size())){
         return false;
     }
-    if(ResourceGroup[resourceSort] + changeAmount < 0){
-        return false;
-    }
-    ResourceGroup[resourceSort] += changeAmount;
+    const I64 next = static_cast<I64>(ResourceGroup[resourceSort]) + static_cast<I64>(changeAmount);
+    if(next < 0){ return false; }
+    if(next > static_cast<I64>(std::numeric_limits<I32>::max())){ return false; }
+    ResourceGroup[resourceSort] = static_cast<I32>(next);
     return true;
 }
 
 bool Player::changeResource(I32 changeWoodAmount, I32 changeFoodAmount, I32 changeStoneAmount, I32 changeGoldAmount){
-    if(ResourceGroup[RESOURCESORT_WOOD] + changeWoodAmount < 0 || ResourceGroup[RESOURCESORT_FOOD] + changeFoodAmount < 0 || ResourceGroup[RESOURCESORT_STONE] + changeStoneAmount < 0 || ResourceGroup[RESOURCESORT_GOLD] + changeGoldAmount < 0){
-        return false;
-    }
-    ResourceGroup[RESOURCESORT_WOOD]  += changeWoodAmount;
-    ResourceGroup[RESOURCESORT_FOOD]  += changeFoodAmount;
-    ResourceGroup[RESOURCESORT_STONE] += changeStoneAmount;
-    ResourceGroup[RESOURCESORT_GOLD]  += changeGoldAmount;
+    // 四种资源要么全成功、要么全不动：先算完再提交
+    const I64 wood  = static_cast<I64>(ResourceGroup[RESOURCESORT_WOOD])  + changeWoodAmount;
+    const I64 food  = static_cast<I64>(ResourceGroup[RESOURCESORT_FOOD])  + changeFoodAmount;
+    const I64 stone = static_cast<I64>(ResourceGroup[RESOURCESORT_STONE]) + changeStoneAmount;
+    const I64 gold  = static_cast<I64>(ResourceGroup[RESOURCESORT_GOLD])  + changeGoldAmount;
+
+    if(wood < 0 || food < 0 || stone < 0 || gold < 0){ return false; }
+    const I64 maxValue = static_cast<I64>(std::numeric_limits<I32>::max());
+    if(wood > maxValue || food > maxValue || stone > maxValue || gold > maxValue){ return false; }
+
+    ResourceGroup[RESOURCESORT_WOOD]  = static_cast<I32>(wood);
+    ResourceGroup[RESOURCESORT_FOOD]  = static_cast<I32>(food);
+    ResourceGroup[RESOURCESORT_STONE] = static_cast<I32>(stone);
+    ResourceGroup[RESOURCESORT_GOLD]  = static_cast<I32>(gold);
     return true;
 }
 
@@ -194,6 +228,7 @@ bool Player::changeResource(I32 changeWoodAmount, I32 changeFoodAmount, I32 chan
 bool Player::receiveArmy(SafePtr<Army> army){
     if(army == nullptr)return false;
     if(army->getBelong().second==this->teamID)return false;//同阵营对象禁止转换
+    if(containsObject(armies, army))return false;         // [FIX 功能] 防重复入表
     army->setBelong(playerID,teamID);
     // 转化后的单位科技跟随本玩家，不再拷贝一份锁定在原阵营转换时刻的科技。
     army->setPlayerScience(playerScience);
@@ -210,6 +245,7 @@ bool Player::receiveBuilding(SafePtr<Building> building){
     //这里没法替调用方转成 SafePtr<BuildingResource>，直接拒绝并让调用方改走对应接口。
     if(building->getSort()==SORT_BUILDING_RESOURCE)return false;
     if(building->getBelong().second==this->teamID)return false;//同阵营对象禁止转换
+    if(containsObject(buildings, building))return false;      // [FIX 功能]
     building->setBelong(playerID,teamID);
     building->setPlayerScience(playerScience);
     building->refresh();
@@ -219,6 +255,7 @@ bool Player::receiveBuilding(SafePtr<Building> building){
 bool Player::receiveFarmer(SafePtr<Farmer> farmer){
     if(farmer == nullptr)return false;
     if(farmer->getBelong().second==this->teamID)return false;//同阵营对象禁止转换
+    if(containsObject(farmers, farmer))return false;          // [FIX 功能]
     farmer->setBelong(playerID,teamID);
     farmer->setPlayerScience(playerScience);
     farmer->refresh();
@@ -228,6 +265,7 @@ bool Player::receiveFarmer(SafePtr<Farmer> farmer){
 bool Player::receiveBuildingResource(SafePtr<BuildingResource> buildingResource){
     if(buildingResource == nullptr)return false;
     if(buildingResource->getBelong().second==this->teamID)return false;//同阵营对象禁止转换
+    if(containsObject(buildingResources, buildingResource))return false; // [FIX 功能]
     // 不能复用 receiveBuilding：资源型建筑不进入 buildings 容器。
     buildingResource->setBelong(playerID,teamID);
     buildingResource->setPlayerScience(playerScience);
@@ -410,7 +448,14 @@ void Player::refreshAllObjectScience(){
     }
 }
 
+// [FIX 功能] 原来这里是空函数，容器里被销毁对象的空槽永远不会清理。
+// 内核仍应主动调 removeXXX；这里只做兜底。
 void Player::tick(){
+    purgeDestroyed(armies);
+    purgeDestroyed(farmers);
+    purgeDestroyed(buildings);
+    purgeDestroyed(buildingResources);
+    purgeDestroyed(missiles);
 }
 I32 Player::redirectObjectType(I32 sort,I32 type){
         I32 tmp=ObjectCanImprove(sort,type);

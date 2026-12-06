@@ -38,7 +38,12 @@ void Human::refreshBlood(){
     Double newmaxBlood=ObjectBaseValue::getBasicBlood(sort,type);
     SafePtr<Development> science = playerScience.lock();
     if(science != nullptr){
-        newmaxBlood=newmaxBlood*science->get_rate_Blood(sort,type)+science->get_addition_Blood(sort,type);
+        // [FIX 功能] 科技比例必须有下限：rate 为 0 或负数时按 1 算，
+        // 否则任何一条科技返回 0，单位血量都会被算成 0 直接判死。
+        Double rate = science->get_rate_Blood(sort,type);
+        if(rate <= Double::Zero()){rate = Double(1);}
+        newmaxBlood=newmaxBlood*rate+science->get_addition_Blood(sort,type);
+        if(newmaxBlood <= Double::Zero()){newmaxBlood = Double(1);}
     }
     //第一次刷新（构造时 maxBlood/currentBlood 都是 0）直接按满血初始化。
     //这里不能用 isDie() 拦截：新单位出生时血量就是 0，一拦就永远停在 0，
@@ -134,15 +139,28 @@ void Human::refreshDefence(){
         }
         default:break;
     }
-    defenceClose=base.first*science->get_rate_Defence(sort,type,armyClass,ATTACKTYPE_CLOSE)+science->get_addition_Defence(sort,type,armyClass,ATTACKTYPE_CLOSE);
-    defenceShoot=base.second*science->get_rate_Defence(sort,type,armyClass,ATTACKTYPE_SHOOT)+science->get_addition_Defence(sort,type,armyClass,ATTACKTYPE_SHOOT);
+
+    // [FIX 功能] 比例下限保护
+    Double rateClose = science->get_rate_Defence(sort,type,armyClass,ATTACKTYPE_CLOSE);
+    Double rateShoot = science->get_rate_Defence(sort,type,armyClass,ATTACKTYPE_SHOOT);
+    if(rateClose <= Double::Zero()){rateClose = Double(1);}
+    if(rateShoot <= Double::Zero()){rateShoot = Double(1);}
+
+    defenceClose=base.first*rateClose+science->get_addition_Defence(sort,type,armyClass,ATTACKTYPE_CLOSE);
+    defenceShoot=base.second*rateShoot+science->get_addition_Defence(sort,type,armyClass,ATTACKTYPE_SHOOT);
+    if(defenceClose<Double::Zero())defenceClose=Double::Zero();
+    if(defenceShoot<Double::Zero())defenceShoot=Double::Zero();
 }
 void Human::refreshSpeed(){
     if(isDie()){return;}
     speed = ObjectBaseValue::getBasicSpeed(sort,type);
     SafePtr<Development> science = playerScience.lock();
     if(science == nullptr){return;}
-    speed = speed*science->get_rate_Move(sort,type);
+    // [FIX 功能] 比例下限保护
+    Double rate = science->get_rate_Move(sort,type);
+    if(rate <= Double::Zero()){rate = Double(1);}
+    speed = speed*rate;
+    if(speed<Double::Zero())speed=Double::Zero();
 }
 void Human::refreshAttack(){
     if(isDie()){return;}
@@ -214,17 +232,25 @@ void Human::refreshAttack(){
         default:break;
     }
     if(attackBase.first > Double::Zero()){
+        // [FIX 功能] 比例下限保护
+        Double rate = (science==nullptr) ? Double(1) : science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE);
+        if(rate <= Double::Zero()){rate = Double(1);}
         attackClose = science==nullptr ? attackBase.first
-                    : attackBase.first*science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE)+ Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE));
+                    : attackBase.first*rate+ Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE));
     }else{
         attackClose = Double::Zero();
     }
     if(attackBase.second > Double::Zero()){
+        Double rate = (science==nullptr) ? Double(1) : science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT);
+        if(rate <= Double::Zero()){rate = Double(1);}
         attackShoot = science==nullptr ? attackBase.second
-                    : attackBase.second * science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT) + Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT));
+                    : attackBase.second * rate + Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT));
     }else{
         attackShoot = Double::Zero();
     }
+    if(attackClose<Double::Zero())attackClose=Double::Zero();
+    if(attackShoot<Double::Zero())attackShoot=Double::Zero();
+
     const std::pair<I32,I32> rangeBase = ObjectBaseValue::getBasicAttackRange(sort,type);
     attackType = attackBase.second > Double::Zero() ? ATTACKTYPE_SHOOT : ATTACKTYPE_CLOSE;
     rangeEffect = rangeBase.first;
@@ -238,6 +264,11 @@ void Human::refreshAttack(){
         interval = science->get_speed_attack(sort,type,armyClass)[0];
         circle   = science->get_speed_attack(sort,type,armyClass)[1];
     }
+
+    // [FIX 功能] 射程加成可能把射程减成负数，后续距离判断会全部失效
+    if(minAttackRange < 0){minAttackRange = 0;}
+    if(rangeEffect < 0){rangeEffect = 0;}
+
     //科技没给间隔就退回数值表；再不行给 1 帧，避免内核做取模/除法时除零
     if(interval<=0){interval=ObjectBaseValue::getAttackInterval(sort,type);}
     if(interval<=0){interval=1;}

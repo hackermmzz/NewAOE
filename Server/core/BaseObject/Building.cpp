@@ -1,8 +1,6 @@
 #include "Building.h"
 #include "Server/core/Public/config/ObjectBaseValue.h"
 
-
-
 Building::Building(I32 type,IVec2 blockPos, WeakPtr<Development> playerScience,I32 percent):Object(){
     sort = SORT_BUILDING;
     this->type = type;
@@ -71,7 +69,10 @@ Double Building::computeFullBlood(){
     Double result = ObjectBaseValue::getBasicBlood(objectSort,objectType);
     SafePtr<Development> science = playerScience.lock();
     if(science != nullptr){
-        result = result * science->get_rate_Blood(objectSort,objectType)
+        // [FIX 功能] 科技比例必须有下限，否则 rate 为 0 时满血值算成 0
+        Double rate = science->get_rate_Blood(objectSort,objectType);
+        if(rate <= Double::Zero()){rate = Double(1);}
+        result = result * rate
                + Double(science->get_addition_Blood(objectSort,objectType));
     }
 
@@ -150,7 +151,11 @@ void Building::refreshBlood(){
     Double newmaxBlood=ObjectBaseValue::getBasicBlood(sort,type);
     SafePtr<Development> science = playerScience.lock();
     if(science != nullptr){
-        newmaxBlood=newmaxBlood*science->get_rate_Blood(sort,type)+science->get_addition_Blood(sort,type);
+        // [FIX 功能] 比例下限保护
+        Double rate = science->get_rate_Blood(sort,type);
+        if(rate <= Double::Zero()){rate = Double(1);}
+        newmaxBlood=newmaxBlood*rate+science->get_addition_Blood(sort,type);
+        if(newmaxBlood <= Double::Zero()){newmaxBlood = Double(1);}
     }
     //构造时已经写过满血值；这里只在被清空过（异常路径）时补一次初始化
     if(maxBlood<=Double::Zero()){
@@ -158,11 +163,16 @@ void Building::refreshBlood(){
         currentBlood=newmaxBlood;
         return;
     }
-    //已经被打掉的不因上限变化而复活
-    if(isDie()){
+
+    // [FIX 功能] 原来用 isDie() 判断，而 isDie() 走的是虚函数 getBlood()：
+    // 建筑在施工期 getBlood() 按 Percent 折算，进度为 0 时恒为 0，
+    // 会被误判成“已死”，科技只更新上限、不更新当前血量。
+    // 这里改用内部 currentBlood 判断。
+    if(currentBlood<=Double::Zero()){
         maxBlood=newmaxBlood;
         return;
     }
+
     currentBlood+=newmaxBlood-maxBlood;
     maxBlood=newmaxBlood;
     if(currentBlood>maxBlood)currentBlood=maxBlood;
@@ -177,8 +187,16 @@ void Building::refreshDefence(){
         defenceShoot=base.second;
         return;
     }
-    defenceClose=base.first*science->get_rate_Defence(sort,type,-1,ATTACKTYPE_CLOSE)+science->get_addition_Defence(sort,type,-1,ATTACKTYPE_CLOSE);
-    defenceShoot=base.second*science->get_rate_Defence(sort,type,-1,ATTACKTYPE_SHOOT)+science->get_addition_Defence(sort,type,-1,ATTACKTYPE_SHOOT);
+    // [FIX 功能] 比例下限保护
+    Double rateClose = science->get_rate_Defence(sort,type,-1,ATTACKTYPE_CLOSE);
+    Double rateShoot = science->get_rate_Defence(sort,type,-1,ATTACKTYPE_SHOOT);
+    if(rateClose <= Double::Zero()){rateClose = Double(1);}
+    if(rateShoot <= Double::Zero()){rateShoot = Double(1);}
+
+    defenceClose=base.first*rateClose+science->get_addition_Defence(sort,type,-1,ATTACKTYPE_CLOSE);
+    defenceShoot=base.second*rateShoot+science->get_addition_Defence(sort,type,-1,ATTACKTYPE_SHOOT);
+    if(defenceClose<Double::Zero())defenceClose=Double::Zero();
+    if(defenceShoot<Double::Zero())defenceShoot=Double::Zero();
 }
 void Building::refreshAttack(){
     if(isDie()){return;}
@@ -186,17 +204,24 @@ void Building::refreshAttack(){
     const std::pair<Double,Double> attackBase =ObjectBaseValue::getBasicAttack(sort,type);
     I32 armyClass=-1;
     if(attackBase.first > Double::Zero()){
+        Double rate = (science==nullptr) ? Double(1) : science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE);
+        if(rate <= Double::Zero()){rate = Double(1);}
         attackClose = science==nullptr ? attackBase.first
-                    : attackBase.first*science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE)+ Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE));
+                    : attackBase.first*rate+ Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_CLOSE));
     }else{
         attackClose = Double::Zero();
     }
     if(attackBase.second > Double::Zero()){
+        Double rate = (science==nullptr) ? Double(1) : science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT);
+        if(rate <= Double::Zero()){rate = Double(1);}
         attackShoot = science==nullptr ? attackBase.second
-                    : attackBase.second * science->get_rate_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT) + Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT));
+                    : attackBase.second * rate + Double(science->get_addition_Attack(sort,type,armyClass,ATTACKTYPE_SHOOT));
     }else{
         attackShoot = Double::Zero();
     }
+    if(attackClose<Double::Zero())attackClose=Double::Zero();
+    if(attackShoot<Double::Zero())attackShoot=Double::Zero();
+
     const std::pair<I32,I32> rangeBase = ObjectBaseValue::getBasicAttackRange(sort,type);
     attackType = attackBase.second > Double::Zero() ? ATTACKTYPE_SHOOT : ATTACKTYPE_CLOSE;
     rangeEffect = rangeBase.first;
@@ -210,6 +235,11 @@ void Building::refreshAttack(){
         interval = science->get_speed_attack(sort,type,armyClass)[0];
         circle   = science->get_speed_attack(sort,type,armyClass)[1];
     }
+
+    // [FIX 功能] 射程加成可能为负
+    if(minAttackRange < 0){minAttackRange = 0;}
+    if(rangeEffect < 0){rangeEffect = 0;}
+
     //科技没给间隔就退回数值表（箭塔的 35 帧、炮塔的 75 帧），再不行给 1 帧，
     //避免内核拿它做取模/除法时除零。
     if(interval<=0){interval=ObjectBaseValue::getAttackInterval(sort,type);}
@@ -219,4 +249,3 @@ void Building::refreshAttack(){
     if(circle<=0){circle=ATTACK_CIRCLE_FRAMES;}
     attackCircle=circle;
 }
-

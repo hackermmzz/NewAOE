@@ -7,8 +7,22 @@ Farmer::Farmer(IVec2 detailPos , WeakPtr<Development> playerScience,I32 type): H
     this->resource = 0;
     //刚出生还没有在采任何资源，等采集指令下来再定
     this->resourceSort = -1;
-    //基础携带量；实际上限还要加上科技加成，见 getResourceHaveMax()
-    this->resourceMax = FARMER_DEFAULT_CARRY;
+
+    // [FIX 功能] 原来所有船型都固定 10：
+    // 大型渔船没有容量优势、商船/运输船也带 10。按船型给基础携带量。
+    switch(type){
+    case FARMERTYPE_FARMER:
+    case FARMERTYPE_SMALL_SAILING:
+        this->resourceMax = FARMER_DEFAULT_CARRY;
+        break;
+    case FARMERTYPE_BIG_SAILING:
+        this->resourceMax = FARMER_DEFAULT_CARRY * 2;
+        break;
+    default:                            //商船 / 运输船：不采集
+        this->resourceMax = 0;
+        break;
+    }
+
     //一次能采多少，同样等采集指令下来再定
     this->quantity_GatherOnce = 0;
     vision = ObjectBaseValue::getBasicVision(SORT_FARMER,type);
@@ -33,6 +47,10 @@ void Farmer::addResource(I32 quantity,I32 resourceSort){
     //注意 quantity 同时充当「一次采集量」：采集指令不必单独设 quantity_GatherOnce。
     //resourceSort 用的是 RESOURCESORT_*（木材/食物/石头/黄金），
     //和 Resource 基类里的 PRODUCTSORT_*（采集物能上交到哪里）不是同一套枚举，不要混用。
+
+    // [FIX 功能] 负数不是合法采集量，原来会直接把背包减空
+    if(quantity < 0){return;}
+
     if(resourceSort != this->resourceSort){//换成采集另一种资源了：手里原来的资源直接丢掉，改采新的。
         resource = 0;
         this->resourceSort = resourceSort;
