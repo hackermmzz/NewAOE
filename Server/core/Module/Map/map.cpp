@@ -136,7 +136,7 @@ void Map::removeAnimal(I32 globalID){
     // 编号不存在或对象已经失效时，无需重复删除。
 }
 
-void Map::removeStaticResouce(I32 globalID){
+void Map::removeStaticResource(I32 globalID){
     PROFILE_TRACE();
 
     for (auto it = staticResources.begin(); it != staticResources.end(); it++){

@@ -54,7 +54,7 @@ public:
     const std::vector<SafePtr<StaticRes>>& getStaticResource() const;
     // 按现有 Object 编号接口查找；找到后逻辑销毁并移除，不存在时不作处理。
     void removeAnimal(I32 globalID);
-    void removeStaticResouce(I32 globalID);
+    void removeStaticResource(I32 globalID);
 
     void generateBarrierMap();
 
